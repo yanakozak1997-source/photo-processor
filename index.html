@@ -1,0 +1,296 @@
+import React, { useState, useRef } from "react";
+import JSZip from "jszip";
+import { saveAs } from "file-saver";
+
+// PhotoProcessorApp — single-file React component
+// Usage: default export a component that you can render in any React app.
+// Styling uses Tailwind classes. Designed with a clean, Apple-like aesthetic.
+
+export default function PhotoProcessorApp() {
+  const [files, setFiles] = useState([]); // original File objects
+  const [processed, setProcessed] = useState([]); // {name, blob, url}
+  const [processing, setProcessing] = useState(false);
+  const [progress, setProgress] = useState({ current: 0, total: 0 });
+  const inputRef = useRef(null);
+  const dropRef = useRef(null);
+
+  const MAX_FILES = 10;
+  const TARGET_W = 1280;
+  const TARGET_H = 960;
+
+  function prevent(e) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  function onDrop(e) {
+    prevent(e);
+    const dt = e.dataTransfer;
+    if (!dt) return;
+    const list = Array.from(dt.files || []);
+    handleNewFiles(list);
+  }
+
+  function onFileInput(e) {
+    const list = Array.from(e.target.files || []);
+    handleNewFiles(list);
+    // reset so same file can be chosen again if needed
+    e.target.value = null;
+  }
+
+  function handleNewFiles(list) {
+    if (!list.length) return;
+    const all = files.concat(list).slice(0, MAX_FILES);
+    if (all.length > MAX_FILES) {
+      alert(`Можно загрузить не более ${MAX_FILES} изображений.`);
+    }
+    setFiles(all);
+  }
+
+  function removeFile(index) {
+    const copy = [...files];
+    copy.splice(index, 1);
+    setFiles(copy);
+  }
+
+  // Image processing: load -> draw centered -> crop to 1280x960 -> compress to JPEG
+  async function processAll() {
+    if (!files.length) return;
+    setProcessing(true);
+    setProcessed([]);
+    setProgress({ current: 0, total: files.length });
+
+    const results = [];
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      try {
+        const blob = await processImageFile(file);
+        const url = URL.createObjectURL(blob);
+        const name = `${String(i).padStart(2, "0")}_avito_img.jpg`;
+        results.push({ name, blob, url });
+      } catch (err) {
+        console.error("Error processing", file.name, err);
+      }
+      setProgress({ current: i + 1, total: files.length });
+    }
+
+    setProcessed(results);
+    setProcessing(false);
+  }
+
+  async function processImageFile(file) {
+    // load image into HTMLImageElement
+    const img = await loadImageFromFile(file);
+    // create an offscreen canvas with size TARGET_W x TARGET_H
+    const canvas = document.createElement("canvas");
+    canvas.width = TARGET_W;
+    canvas.height = TARGET_H;
+    const ctx = canvas.getContext("2d");
+
+    // fill background with white (useful for JPEG)
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // compute scale to fit image into canvas while preserving aspect ratio and center it symmetrically
+    const scale = Math.max(TARGET_W / img.width, TARGET_H / img.height);
+    const drawW = img.width * scale;
+    const drawH = img.height * scale;
+    const dx = (TARGET_W - drawW) / 2;
+    const dy = (TARGET_H - drawH) / 2;
+
+    // draw centered (this effectively crops the image to the canvas area)
+    ctx.drawImage(img, dx, dy, drawW, drawH);
+
+    // compress to JPEG for web
+    const quality = 0.82; // tweak for balance of quality / size
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+    return blob;
+  }
+
+  function loadImageFromFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = reader.result;
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function downloadSingle(item) {
+    saveAs(item.blob, item.name);
+  }
+
+  async function downloadAllAsZip() {
+    if (!processed.length) return;
+    const zip = new JSZip();
+    processed.forEach((p) => {
+      zip.file(p.name, p.blob);
+    });
+    setProcessing(true);
+    // create zip blob
+    const zipBlob = await zip.generateAsync({ type: "blob" }, (meta) => {
+      setProgress({ current: Math.round(meta.percent), total: 100 });
+    });
+    saveAs(zipBlob, "avito_images.zip");
+    setProcessing(false);
+    setProgress({ current: 0, total: 0 });
+  }
+
+  function clearAll() {
+    // revoke object URLs
+    processed.forEach((p) => URL.revokeObjectURL(p.url));
+    setFiles([]);
+    setProcessed([]);
+    setProgress({ current: 0, total: 0 });
+    setProcessing(false);
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-white to-slate-50 flex items-center justify-center p-6">
+      <div className="w-full max-w-5xl bg-white/80 backdrop-blur-md rounded-2xl shadow-xl p-6 md:p-10">
+        <header className="flex items-center justify-between mb-6">
+          <div>
+            <h1 className="text-2xl md:text-3xl font-semibold">Photo Processor</h1>
+            <p className="text-sm text-slate-500">Загрузка, симметричное центрирование, обрезка 1280×960 и сжатие для веб.</p>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-full border border-slate-200 hover:bg-slate-50 text-sm"
+            >
+              Refresh
+            </button>
+            <button
+              onClick={clearAll}
+              className="px-4 py-2 rounded-full bg-slate-900 text-white text-sm shadow-sm"
+            >
+              Clear
+            </button>
+          </div>
+        </header>
+
+        <section>
+          <div
+            ref={dropRef}
+            onDragEnter={prevent}
+            onDragOver={prevent}
+            onDrop={onDrop}
+            className="border-2 border-dashed border-slate-200 rounded-xl p-6 md:p-10 text-center cursor-pointer transition hover:border-slate-300"
+            onClick={() => inputRef.current && inputRef.current.click()}
+          >
+            <input
+              ref={inputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={onFileInput}
+            />
+
+            <div className="max-w-2xl mx-auto">
+              <p className="text-lg font-medium">Перетащите изображения сюда или нажмите, чтобы выбрать файлы</p>
+              <p className="text-sm text-slate-500 mt-2">До {MAX_FILES} изображений. Поддерживаются PNG, JPEG и другие форматы изображений.</p>
+
+              <div className="mt-4 flex justify-center gap-3">
+                <button
+                  onClick={() => inputRef.current && inputRef.current.click()}
+                  className="px-4 py-2 rounded-lg border border-slate-200 hover:bg-slate-50"
+                >
+                  Выбрать файлы
+                </button>
+                <button
+                  onClick={processAll}
+                  disabled={!files.length || processing}
+                  className="px-4 py-2 rounded-lg bg-blue-600 text-white disabled:opacity-50"
+                >
+                  {processing ? "Обработка..." : "Обработать"}
+                </button>
+              </div>
+
+              <div className="mt-4 text-sm text-slate-600">
+                {files.length > 0 && (
+                  <div>
+                    <div className="flex flex-wrap gap-3 items-center">
+                      {files.map((f, i) => (
+                        <div key={i} className="flex items-center gap-2 border px-3 py-1 rounded-full">
+                          <span className="text-xs">{f.name}</span>
+                          <button onClick={() => removeFile(i)} className="text-xs text-red-500">✕</button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* progress */}
+          <div className="mt-6">
+            {processing && (
+              <div className="w-full bg-slate-100 rounded-full h-4 overflow-hidden">
+                <div
+                  style={{ width: `${Math.min(100, progress.total ? (progress.current / progress.total) * 100 : progress.current)}%` }}
+                  className="h-full bg-gradient-to-r from-green-400 to-blue-600"
+                />
+              </div>
+            )}
+            {!processing && progress.current > 0 && (
+              <div className="text-sm text-slate-500 mt-2">Готово: {progress.current}/{progress.total}</div>
+            )}
+          </div>
+        </section>
+
+        {/* processed gallery */}
+        <section className="mt-8">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-lg font-medium">Мини-галерея</h2>
+            <div className="flex gap-3">
+              <button
+                onClick={downloadAllAsZip}
+                disabled={!processed.length || processing}
+                className="px-4 py-2 rounded-lg bg-emerald-600 text-white disabled:opacity-50"
+              >
+                Скачать ZIP
+              </button>
+              <button
+                onClick={() => processed.forEach(p => downloadSingle(p))}
+                disabled={!processed.length || processing}
+                className="px-4 py-2 rounded-lg border border-slate-200 disabled:opacity-50"
+              >
+                Скачать всё по одному
+              </button>
+            </div>
+          </div>
+
+          {processed.length === 0 ? (
+            <div className="text-sm text-slate-500">Здесь появятся обработанные изображения.</div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+              {processed.map((p, i) => (
+                <div key={i} className="bg-white rounded-xl shadow-sm overflow-hidden">
+                  <div className="w-full h-40 bg-slate-100 flex items-center justify-center">
+                    <img src={p.url} alt={p.name} className="max-w-full max-h-full object-contain" />
+                  </div>
+                  <div className="p-3 flex items-center justify-between">
+                    <div className="text-sm text-slate-700 truncate max-w-xs">{p.name}</div>
+                    <div className="flex items-center gap-2">
+                      <a href={p.url} download={p.name} className="text-sm text-blue-600">Скачать</a>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <footer className="mt-8 text-xs text-slate-400">Создано с заботой · 1280×960 crop · JPEG compression</footer>
+      </div>
+    </div>
+  );
+}
